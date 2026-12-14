@@ -495,12 +495,16 @@ def _convert_text_to_pdf(src: Path, out_pdf: Path) -> None:
     doc.build(story)
 
 
-def _convert_image_to_pdf(src: Path, out_pdf: Path, paper_size: str = "A4") -> None:
+def _convert_image_to_pdf(src: Path, out_pdf: Path, paper_size: str = "A4", rotation: int = 0) -> None:
     page_w, page_h = PAPER_SIZES_PT.get(paper_size, PAPER_SIZES_PT["A4"])
     margin = 18.0
 
     with Image.open(src) as raw_img:
         img = ImageOps.exif_transpose(raw_img)
+        rot = int(rotation or 0) % 360
+        if rot in (90, 180, 270):
+            # Pillow rotate rotates counter-clockwise, so negate for intuitive clockwise degrees
+            img = img.rotate(-rot, expand=True)
         if img.mode in ("RGBA", "LA", "P"):
             bg = Image.new("RGB", img.size, (255, 255, 255))
             if img.mode == "P":
@@ -540,7 +544,7 @@ def _convert_image_to_pdf(src: Path, out_pdf: Path, paper_size: str = "A4") -> N
             temp_jpg.unlink(missing_ok=True)
 
 
-def convert_to_pdf(src: Path, out_pdf: Path, paper_size: str = "A4") -> int:
+def convert_to_pdf(src: Path, out_pdf: Path, paper_size: str = "A4", rotation: int = 0) -> int:
     """Convert any supported uploaded file into a PDF and return its page count."""
     ext = src.suffix.lower()
     out_pdf.parent.mkdir(parents=True, exist_ok=True)
@@ -554,13 +558,20 @@ def convert_to_pdf(src: Path, out_pdf: Path, paper_size: str = "A4") -> int:
         if page_count <= 0:
             doc.close()
             raise ValueError(f"'{src.name}' contains no pages.")
+        rot = int(rotation or 0) % 360
+        if rot in (90, 180, 270):
+            for p in doc:
+                p.set_rotation((p.rotation + rot) % 360)
+            doc.save(str(out_pdf), garbage=3, deflate=True)
+            doc.close()
+            return page_count
         doc.close()
         if src.resolve() != out_pdf.resolve():
             shutil.copy2(src, out_pdf)
         return page_count
 
     if ext in IMAGE_EXTENSIONS:
-        _convert_image_to_pdf(src, out_pdf, paper_size=paper_size)
+        _convert_image_to_pdf(src, out_pdf, paper_size=paper_size, rotation=rotation)
     elif ext in TEXT_EXTENSIONS:
         _convert_text_to_pdf(src, out_pdf)
     elif ext in (OFFICE_WORD_EXTENSIONS | OFFICE_PPT_EXTENSIONS | OFFICE_EXCEL_EXTENSIONS):
@@ -646,6 +657,71 @@ def _resolve_target_dims(paper_size: str, orientation: str, sample_rect: pymupdf
     return min(w, h), max(w, h)
 
 
+def build_id_card_pdf(
+    *,
+    source_pdf: Path,
+    out_pdf: Path,
+    page_range: str = "all",
+    paper_size: str = "A4",
+    color_mode: str = "bw",
+) -> tuple[Path, int]:
+    """Place Front + Back ID card pages neatly at CR80 size (85.6mm x 54mm) on one A4 sheet."""
+    src = pymupdf.open(str(source_pdf))
+    out_doc = pymupdf.open()
+    try:
+        indices = parse_page_range(page_range, src.page_count)
+        pw, ph = PAPER_SIZES_PT.get(paper_size, PAPER_SIZES_PT["A4"])
+        pw, ph = min(pw, ph), max(pw, ph)  # Portrait sheet
+        # Standard CR80 card size in points (85.6mm x 54mm -> ~242.6pt x 153.1pt)
+        card_w = 85.6 * 72.0 / 25.4
+        card_h = 54.0 * 72.0 / 25.4
+        gap_x = 12.0 * 72.0 / 25.4
+        gap_y = 14.0 * 72.0 / 25.4
+        top_y = 32.0 * 72.0 / 25.4
+        start_x = (pw - (2 * card_w + gap_x)) / 2.0
+        use_gray = color_mode == "bw"
+
+        # 2 cards per row, up to 2 rows per sheet (4 faces per A4 sheet)
+        for sheet_start in range(0, len(indices), 4):
+            sheet_indices = indices[sheet_start : sheet_start + 4]
+            page = out_doc.new_page(width=pw, height=ph)
+
+            for slot, idx in enumerate(sheet_indices):
+                row = slot // 2
+                col = slot % 2
+                cx = start_x + col * (card_w + gap_x)
+                cy = top_y + row * (card_h + gap_y)
+                card_rect = pymupdf.Rect(cx, cy, cx + card_w, cy + card_h)
+
+                sp = src[idx]
+                sw = max(sp.rect.width, 1.0)
+                sh = max(sp.rect.height, 1.0)
+                # Fit neatly inside card slot with 4pt inner padding
+                inner = card_rect + (4, 4, -4, -4)
+                scale = min(inner.width / sw, inner.height / sh)
+                dw, dh = sw * scale, sh * scale
+                dx = inner.x0 + (inner.width - dw) / 2.0
+                dy = inner.y0 + (inner.height - dh) / 2.0
+                dest_rect = pymupdf.Rect(dx, dy, dx + dw, dy + dh)
+
+                if use_gray:
+                    pix = sp.get_pixmap(dpi=240, colorspace=pymupdf.csGRAY, alpha=False)
+                    page.insert_image(dest_rect, pixmap=pix)
+                else:
+                    page.show_pdf_page(dest_rect, src, idx, keep_proportion=True)
+
+                # Clean thin cut outline around card slot
+                page.draw_rect(card_rect, color=(0.72, 0.72, 0.72), width=0.5, dashes="[3 2] 0")
+
+        out_pdf.parent.mkdir(parents=True, exist_ok=True)
+        faces = out_doc.page_count
+        out_doc.save(str(out_pdf), garbage=3, deflate=True)
+        return out_pdf, faces
+    finally:
+        src.close()
+        out_doc.close()
+
+
 def build_print_ready_pdf(
     *,
     source_pdf: Path,
@@ -655,7 +731,16 @@ def build_print_ready_pdf(
     orientation: str = "auto",
     pages_per_sheet: int = 1,
     color_mode: str = "bw",
+    id_card_mode: bool = False,
 ) -> tuple[Path, int]:
+    if id_card_mode:
+        return build_id_card_pdf(
+            source_pdf=source_pdf,
+            out_pdf=out_pdf,
+            page_range=page_range,
+            paper_size=paper_size,
+            color_mode=color_mode,
+        )
     src = pymupdf.open(str(source_pdf))
     out_doc = pymupdf.open()
     try:

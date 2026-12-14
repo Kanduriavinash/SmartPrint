@@ -7,6 +7,7 @@ import {
   ExternalLink,
   Eye,
   FileText,
+  KeyRound,
   PauseCircle,
   Printer,
   RefreshCw,
@@ -36,6 +37,8 @@ export default function LiveQueue({
   jobs,
   counts,
   machines,
+  settings,
+  onSettingsUpdated,
   statusFilter,
   setStatusFilter,
   onRefresh,
@@ -46,6 +49,32 @@ export default function LiveQueue({
   const [rejectTarget, setRejectTarget] = useState(null)
   const [rejectReason, setRejectReason] = useState(REJECT_REASONS[0])
   const [toast, setToast] = useState('')
+  const [rotatingCode, setRotatingCode] = useState(false)
+
+  const toggleCounterCode = async () => {
+    try {
+      const updated = await apiFetch(
+        '/api/admin/settings',
+        { method: 'PUT', body: JSON.stringify({ counter_code_enabled: !settings?.counter_code_enabled }) },
+        true,
+      )
+      onSettingsUpdated?.(updated)
+    } catch (err) {
+      alert(err.message)
+    }
+  }
+
+  const rotateCounterCode = async () => {
+    setRotatingCode(true)
+    try {
+      const res = await apiFetch('/api/admin/counter-code/rotate', { method: 'POST' }, true)
+      onSettingsUpdated?.({ ...(settings || {}), counter_code: res.counter_code })
+    } catch (err) {
+      alert(err.message)
+    } finally {
+      setRotatingCode(false)
+    }
+  }
 
   const showToast = (msg) => {
     setToast(msg)
@@ -97,17 +126,52 @@ export default function LiveQueue({
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-black tracking-tight">Live Print Queue</h1>
-          <p className="text-xs text-muted">
-            One tap approves &amp; prints straight to the mapped machine. New orders chime automatically.
-          </p>
+          <h1 className="text-xl font-black tracking-tight">Print Queue</h1>
+          <p className="text-xs text-stone-500">Approve &amp; print incoming customer jobs.</p>
         </div>
-        <button
-          onClick={onRefresh}
-          className="inline-flex items-center gap-1.5 rounded-xl border border-line bg-surface px-3.5 py-2 text-xs font-bold hover:bg-stone-100"
-        >
-          <RefreshCw className="h-3.5 w-3.5" /> Refresh
-        </button>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Shop Counter Code widget */}
+          <div className="inline-flex items-center gap-2 rounded-lg border border-[#DCDAD2] bg-white px-2.5 py-1.5 text-xs">
+            <KeyRound className={`h-3.5 w-3.5 ${settings?.counter_code_enabled ? 'text-amber-600' : 'text-stone-400'}`} />
+            <span className="font-semibold text-stone-600">Counter Code:</span>
+            {settings?.counter_code_enabled ? (
+              <>
+                <span className="font-mono text-sm font-black tracking-widest text-ink tabular-nums">
+                  {settings?.counter_code || '4829'}
+                </span>
+                <button
+                  onClick={rotateCounterCode}
+                  disabled={rotatingCode}
+                  title="Generate new 4-digit code"
+                  className="rounded border border-[#DCDAD2] bg-[#FAF9F6] px-1.5 py-0.5 text-[10px] font-bold hover:bg-stone-100"
+                >
+                  New
+                </button>
+                <button
+                  onClick={toggleCounterCode}
+                  className="rounded bg-amber-50 border border-amber-200 px-1.5 py-0.5 text-[10px] font-bold text-amber-800"
+                >
+                  On
+                </button>
+              </>
+            ) : (
+              <button
+                onClick={toggleCounterCode}
+                className="rounded bg-[#FAF9F6] border border-[#DCDAD2] px-2 py-0.5 text-[10px] font-bold text-stone-600 hover:text-ink"
+              >
+                Off (Enable)
+              </button>
+            )}
+          </div>
+
+          <button
+            onClick={onRefresh}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#DCDAD2] bg-white px-3 py-1.5 text-xs font-bold hover:bg-stone-50"
+          >
+            <RefreshCw className="h-3.5 w-3.5" /> Refresh
+          </button>
+        </div>
       </div>
 
       {toast && (
@@ -148,22 +212,20 @@ export default function LiveQueue({
 
       {/* Queue list */}
       {filtered.length === 0 ? (
-        <div className="rounded-3xl border border-dashed border-line bg-surface/60 p-12 text-center">
-          <Printer className="h-9 w-9 text-stone-300 mx-auto mb-2" />
-          <p className="text-sm font-bold text-ink">Queue is clear</p>
-          <p className="text-xs text-muted mt-1">
-            When a customer scans your QR and hits Send, their order will pop up here instantly.
-          </p>
+        <div className="rounded-xl border border-dashed border-[#D3D0C5] bg-white/70 p-10 text-center">
+          <Printer className="h-8 w-8 text-stone-300 mx-auto mb-2" />
+          <p className="text-sm font-bold text-ink">No orders in this tab</p>
+          <p className="text-xs text-stone-500 mt-0.5">Waiting for customer uploads.</p>
         </div>
       ) : (
-        <div className="space-y-3">
+        <div className="space-y-2.5">
           {filtered.map((job) => {
             const busy = busyJobId === job.id
             const canPrint = ['pending', 'held', 'failed'].includes(job.status)
             return (
               <div
                 key={job.id}
-                className="rounded-2xl border border-line bg-surface p-4 sm:p-5 shadow-card flex flex-col lg:flex-row gap-4"
+                className="rounded-xl border border-[#DCDAD2] bg-white p-4 flex flex-col lg:flex-row gap-4"
               >
                 {/* Thumbnail */}
                 <div className="flex lg:flex-col items-center lg:items-start gap-3 shrink-0">
@@ -248,6 +310,11 @@ export default function LiveQueue({
 
                   {/* Spec pills */}
                   <div className="flex flex-wrap gap-1.5 text-[11px] font-semibold">
+                    {job.id_card_mode && (
+                      <span className="rounded-md bg-indigo-50 border border-indigo-200 text-indigo-800 px-2 py-0.5 font-bold">
+                        ID Card 2-on-1
+                      </span>
+                    )}
                     <span className={`rounded-md px-2 py-0.5 border ${job.color_mode === 'color' ? 'bg-blue-50 border-blue-200 text-blue-800' : 'bg-stone-100 border-stone-200 text-stone-800'}`}>
                       {job.color_mode === 'color' ? 'Color' : 'B&W'}
                     </span>

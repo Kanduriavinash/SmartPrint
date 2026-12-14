@@ -393,6 +393,39 @@ export default function ShopCustomizer({ settings, onSaved, onPinChanged }) {
               />
               Enable Auto-Approve (for machines flagged Auto-Approve)
             </label>
+            <label className="inline-flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={Boolean(form.counter_code_enabled)}
+                onChange={(e) => setForm({ ...form, counter_code_enabled: e.target.checked })}
+              />
+              Require 4-digit Counter Code before upload
+            </label>
+          </div>
+
+          <div className="grid sm:grid-cols-2 gap-3">
+            <div>
+              <label className="text-xs font-semibold text-muted">Default Customer Language</label>
+              <select
+                value={form.default_language || 'en'}
+                onChange={(e) => setForm({ ...form, default_language: e.target.value })}
+                className="mt-1 w-full rounded-xl border border-line bg-canvas px-3 py-2 text-sm"
+              >
+                <option value="en">English</option>
+                <option value="te">తెలుగు (Telugu)</option>
+                <option value="hi">हिन्दी (Hindi)</option>
+              </select>
+            </div>
+            <div>
+              <label className="text-xs font-semibold text-muted">Shop Counter Code (when enabled)</label>
+              <input
+                type="text"
+                maxLength={6}
+                value={form.counter_code || '4829'}
+                onChange={(e) => setForm({ ...form, counter_code: e.target.value.replace(/\D/g, '').slice(0, 6) })}
+                className="mt-1 w-full rounded-xl border border-line bg-canvas px-3 py-2 text-sm font-mono tracking-widest"
+              />
+            </div>
           </div>
 
           <div>

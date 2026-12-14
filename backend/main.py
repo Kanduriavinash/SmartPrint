@@ -264,6 +264,7 @@ def _dispatch_print_sync(job_id: int) -> dict[str, Any]:
         orientation=row["orientation"],
         pages_per_sheet=int(row["pages_per_sheet"]),
         color_mode=row["color_mode"],
+        id_card_mode=bool(row["id_card_mode"]) if "id_card_mode" in row.keys() else False,
     )
 
     sim_path_str = row["simulated_output_path"] or ""
@@ -508,6 +509,15 @@ async def create_print_job(
         raise HTTPException(status_code=400, detail="Invalid job options JSON.")
 
     settings = database.get_all_settings()
+    if settings.get("counter_code_enabled"):
+        expected_code = str(settings.get("counter_code", "")).strip()
+        supplied_code = str(opts.get("counter_code") or "").strip()
+        if not expected_code or supplied_code != expected_code:
+            raise HTTPException(
+                status_code=403,
+                detail="Wrong or missing 4-digit Shop Counter Code. Check the screen at the shop counter.",
+            )
+
     max_files = int(settings.get("max_files_per_job", 10))
     if len(files) > max_files:
         raise HTTPException(status_code=400, detail=f"Maximum {max_files} files allowed per order.")
@@ -561,6 +571,19 @@ async def create_print_job(
     payment_method = (opts.get("payment_method") or "cash").lower()
     if payment_method not in ("cash", "upi"):
         payment_method = "cash"
+    id_card_mode = bool(opts.get("id_card_mode", False))
+    if id_card_mode:
+        # CR80 ID cards Front+Back print neatly single-sided on one A4 sheet
+        sides = "single"
+        orientation = "portrait"
+        pages_per_sheet = 2
+        if paper_size not in ("A4", "Letter"):
+            paper_size = "A4"
+
+    raw_rotations = opts.get("rotations") or {}
+    if not isinstance(raw_rotations, dict):
+        raw_rotations = {}
+
     addon_ids = [int(x) for x in (opts.get("addon_ids") or []) if str(x).isdigit()]
 
     # Stage uploads & convert BEFORE allocating a token or inserting a DB row,
@@ -600,8 +623,9 @@ async def create_print_job(
             raw_path = stage_upload_dir / f"{idx:02d}_{safe_name}"
             raw_path.write_bytes(data)
 
+            rot = int(raw_rotations.get(str(idx), raw_rotations.get(idx, 0)) or 0)
             pdf_path = stage_preview_dir / f"part_{idx:02d}.pdf"
-            page_count = await asyncio.to_thread(doc_service.convert_to_pdf, raw_path, pdf_path, paper_size)
+            page_count = await asyncio.to_thread(doc_service.convert_to_pdf, raw_path, pdf_path, paper_size, rot)
             converted_pdfs.append(pdf_path)
             saved_records.append(
                 {
@@ -640,6 +664,13 @@ async def create_print_job(
             thumb_path = stage_preview_dir / f"thumb_{p_idx}.png"
             await asyncio.to_thread(doc_service.render_page_thumbnail, stage_merged_pdf, p_idx, thumb_path, 380)
 
+        # In ID card mode, cap to 4 faces (max 2 cards on 1 sheet)
+        if id_card_mode and selected_pages > 4:
+            raise HTTPException(
+                status_code=400,
+                detail="ID Card mode supports up to 4 pages (front + back) per sheet.",
+            )
+
         # Fetch enabled add-ons
         with database.get_conn() as conn:
             if addon_ids:
@@ -657,7 +688,7 @@ async def create_print_job(
             color_mode=color_mode,
             sides=sides,
             paper_size=paper_size,
-            pages_per_sheet=pages_per_sheet,
+            pages_per_sheet=4 if id_card_mode else pages_per_sheet,
             copies=copies,
             addons=addons,
             base_pricing=settings.get("pricing", database.DEFAULT_PRICING),
@@ -681,8 +712,8 @@ async def create_print_job(
                     logical_sheets_per_copy, physical_sheets_per_copy, total_physical_sheets,
                     subtotal_print, discount_amount, discount_percent,
                     addons_total, total_price, currency_symbol, pricing_breakdown_json,
-                    preview_count, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, 'pending', 'unpaid', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    preview_count, id_card_mode, rotations_json, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, 'pending', 'unpaid', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     token_code,
@@ -714,6 +745,8 @@ async def create_print_job(
                     price_res["currency_symbol"],
                     json.dumps(price_res["breakdown"]),
                     preview_count,
+                    int(id_card_mode),
+                    json.dumps(raw_rotations),
                     now,
                     now,
                 ),
@@ -1502,7 +1535,18 @@ EDITABLE_SETTING_KEYS = {
     "auto_approve_enabled",
     "auto_delete_minutes",
     "show_estimated_price_public",
+    "counter_code_enabled",
+    "counter_code",
+    "default_language",
 }
+
+
+@app.post("/api/admin/counter-code/rotate")
+async def admin_rotate_counter_code(_token: str = Depends(auth.require_admin)):
+    new_code = f"{secrets.randbelow(9000) + 1000}"
+    updated = database.set_settings({"counter_code": new_code})
+    await hub.broadcast_admin("settings_updated", {"counter_code": new_code})
+    return {"counter_code": new_code, "counter_code_enabled": bool(updated.get("counter_code_enabled", False))}
 
 
 @app.get("/api/admin/settings")

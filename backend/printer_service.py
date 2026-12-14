@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import logging
+import os
+import shutil
+import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -307,6 +310,56 @@ def simulate_print_job(
     return out_path
 
 
+def find_sumatrapdf() -> str | None:
+    found = shutil.which("SumatraPDF") or shutil.which("SumatraPDF.exe")
+    if found:
+        return found
+    for candidate in (
+        r"C:\Program Files\SumatraPDF\SumatraPDF.exe",
+        r"C:\Program Files (x86)\SumatraPDF\SumatraPDF.exe",
+        os.path.expandvars(r"%LOCALAPPDATA%\SumatraPDF\SumatraPDF.exe"),
+    ):
+        if Path(candidate).exists():
+            return candidate
+    return None
+
+
+def _print_with_sumatra(
+    *,
+    sumatra_exe: str,
+    pdf_path: Path,
+    printer_name: str,
+    copies: int,
+    color_mode: str,
+    sides: str,
+    paper_size: str,
+) -> dict[str, Any]:
+    settings = [
+        f"{max(1, int(copies))}x",
+        "color" if color_mode == "color" else "monochrome",
+        "duplex" if sides == "duplex_long" else "duplexshort" if sides == "duplex_short" else "simplex",
+        f"paper={paper_size}",
+        "fit",
+    ]
+    cmd = [
+        sumatra_exe,
+        "-silent",
+        "-print-to",
+        printer_name,
+        "-print-settings",
+        ",".join(settings),
+        str(pdf_path.resolve()),
+    ]
+    res = subprocess.run(cmd, capture_output=True, text=True, timeout=90)
+    if res.returncode != 0:
+        raise RuntimeError(f"SumatraPDF print failed ({res.returncode}): {res.stderr.strip()}")
+    return {
+        "mode": "windows-sumatra",
+        "printer_name": printer_name,
+        "copies": copies,
+    }
+
+
 def print_pdf_to_windows_printer(
     *,
     pdf_path: Path,
@@ -318,10 +371,7 @@ def print_pdf_to_windows_printer(
     paper_size: str = "A4",
     dpi: int = 300,
 ) -> dict[str, Any]:
-    """Send a PDF directly to a Windows printer via native GDI + DEVMODE.
-
-    Works with virtually every Windows printer driver without SumatraPDF or Ghostscript.
-    """
+    """Send a PDF directly to a Windows printer (SumatraPDF vector path if present, else native GDI + DEVMODE)."""
     if sys.platform != "win32":
         raise RuntimeError("Native Windows printing is only available on Windows hosts.")
 
@@ -340,6 +390,21 @@ def print_pdf_to_windows_printer(
             f"'{printer_name}' is a virtual printer ({pinfo['port']}) that opens a Save-As popup. "
             "Switch this machine to 'Simulator' mode for testing, or link a physical printer."
         )
+
+    sumatra = find_sumatrapdf()
+    if sumatra:
+        try:
+            return _print_with_sumatra(
+                sumatra_exe=sumatra,
+                pdf_path=pdf_path,
+                printer_name=printer_name,
+                copies=copies,
+                color_mode=color_mode,
+                sides=sides,
+                paper_size=paper_size,
+            )
+        except Exception as sum_err:
+            logger.warning("SumatraPDF failed (%s); falling back to native GDI.", sum_err)
 
     copies = max(1, int(copies))
     pdf = pymupdf.open(str(pdf_path))

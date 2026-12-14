@@ -359,6 +359,8 @@ export default function AdminApp({ navigate }) {
             jobs={jobs}
             counts={jobCounts}
             machines={machines}
+            settings={settings}
+            onSettingsUpdated={(updated) => setSettings(updated)}
             statusFilter={statusFilter}
             setStatusFilter={setStatusFilter}
             onRefresh={() => refreshJobs(statusFilter)}

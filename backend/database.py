@@ -56,13 +56,13 @@ DEFAULT_PRICING = {
 
 DEFAULT_SETTINGS: dict[str, Any] = {
     "shop_name": "SmartPrint Xerox Hub",
-    "tagline": "Scan • Upload • Collect in seconds",
+    "tagline": "Send files straight to counter — no WhatsApp needed",
     "accent_color": "#1D4ED8",
-    "footer_note": "Files are automatically deleted after printing for your privacy.",
+    "footer_note": "Uploaded files auto-delete after printing.",
     "address": "",
     "contact_phone": "",
     "wifi_ssid": "",
-    "wifi_note": "Connect to shop Wi-Fi to scan & upload fast.",
+    "wifi_note": "Connect to shop Wi-Fi to upload.",
     "base_url": "",  # Empty means auto-detect current LAN IP URL
     "allowed_extensions": sorted(list(ALLOWED_EXTENSIONS)),
     "max_file_size_mb": 40,
@@ -79,6 +79,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "auto_approve_enabled": False,
     "auto_delete_minutes": 180,
     "show_estimated_price_public": True,
+    "counter_code_enabled": False,
+    "counter_code": "4829",
+    "default_language": "en",
     "default_pin_active": True,
     "owner_pin_hash": "",
     "next_token_seq": 1,
@@ -182,6 +185,8 @@ def init_db() -> None:
                 error_message TEXT NOT NULL DEFAULT '',
                 print_attempts INTEGER NOT NULL DEFAULT 0,
                 files_purged INTEGER NOT NULL DEFAULT 0,
+                id_card_mode INTEGER NOT NULL DEFAULT 0,
+                rotations_json TEXT NOT NULL DEFAULT '{}',
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
                 printed_at TEXT,
@@ -210,6 +215,13 @@ def init_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_jobs_machine ON jobs(machine_id);
             """
         )
+
+        # Safe schema migrations for existing SQLite databases
+        existing_cols = {r["name"] for r in conn.execute("PRAGMA table_info(jobs)").fetchall()}
+        if "id_card_mode" not in existing_cols:
+            conn.execute("ALTER TABLE jobs ADD COLUMN id_card_mode INTEGER NOT NULL DEFAULT 0")
+        if "rotations_json" not in existing_cols:
+            conn.execute("ALTER TABLE jobs ADD COLUMN rotations_json TEXT NOT NULL DEFAULT '{}'")
 
         now = utc_now_iso()
         for key, value in DEFAULT_SETTINGS.items():
@@ -375,6 +387,8 @@ def get_public_settings() -> dict[str, Any]:
         "auto_approve_enabled": bool(s.get("auto_approve_enabled", False)),
         "auto_delete_minutes": int(s.get("auto_delete_minutes", 180)),
         "show_estimated_price_public": bool(s.get("show_estimated_price_public", True)),
+        "counter_code_enabled": bool(s.get("counter_code_enabled", False)),
+        "default_language": s.get("default_language", "en"),
     }
 
 
@@ -422,6 +436,8 @@ def row_to_addon(row: sqlite3.Row) -> dict[str, Any]:
 def row_to_job(row: sqlite3.Row, include_files: bool = False) -> dict[str, Any]:
     d = dict(row)
     d["files_purged"] = bool(d.get("files_purged", 0))
+    d["id_card_mode"] = bool(d.get("id_card_mode", 0))
+    d.pop("rotations_json", None)
     for field, out_key, fallback in [
         ("addon_ids_json", "addon_ids", []),
         ("addons_snapshot_json", "addons_snapshot", []),
