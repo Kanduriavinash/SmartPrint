@@ -1,0 +1,65 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --accent: #1d4ed8;
+  --accent-soft: #e0e7ff;
+  --accent-hover: #1e40af;
+}
+
+@layer base {
+  html,
+  body {
+    background-color: #f7f7f5;
+    color: #141413;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  button,
+  [role='button'] {
+    user-select: none;
+  }
+}
+
+.btn-accent {
+  background-color: var(--accent);
+  color: #ffffff;
+  transition: filter 150ms ease, transform 100ms ease, opacity 150ms ease;
+}
+
+.btn-accent:hover:not(:disabled) {
+  filter: brightness(0.92);
+}
+
+.btn-accent:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.btn-accent:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.ring-accent {
+  box-shadow: 0 0 0 2px var(--accent);
+}
+
+/* Smooth subtle scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #d5d5ce;
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #b8b8ae;
+}
